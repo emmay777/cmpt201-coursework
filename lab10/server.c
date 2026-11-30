@@ -1,3 +1,45 @@
+/*
+Questions to answer at top of server.c:
+(You should not need to change client.c)
+
+Understanding the Client:
+1. How is the client sending data to the server? What protocol?
+it's using connect() and write() to send the data, and TCP protocol
+
+2. What data is the client sending to the server?
+it's sending buffered strings - the words: hello, apple, car, green, and dog
+but all of them are padded with null characters in the buffer
+
+Understanding the Server:
+1. Explain the argument that the `run_acceptor` thread is passed as an argument.
+the struct aargs pointer is passed as an argument -
+it has a run field for if the server is still accepting clients,
+a pointer to the shared list_handle,
+and pointer to the shared mutex for the linked list
+
+2. How are received messages stored?
+in a linked list
+
+3. What does `main()` do with the received messages?
+count the number of received messages, print them,
+and check if it received all the messages sent, and frees the memory allocated to store them
+
+4. How are threads used in this sample code?
+acceptor thread accepts the connections with clients and creates individual threads for each client
+then each client thread calls mutex + copies their received message to the linked list
+
+Explain the use of non-blocking sockets in this lab.
+How are sockets made non-blocking?
+- sockets made non-blocking by calling fcntl() in set_non_blocking() to specify the 0_NONBLOCK flag
+
+What sockets are made non-blocking?
+- the main socket that accepts clients and sockets for each accepted client
+
+Why are these sockets made non-blocking? What purpose does it serve?
+- sockets are non-blocking so no blocking when there's no messages/connections to receive
+so the threads can continue looping and checking for new messages as long as "run" flag active
+*/
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,10 +57,10 @@
 #define MAX_CLIENTS 4
 #define NUM_MSG_PER_CLIENT 5
 
-#define handle_error(msg)                                                      \
-  do {                                                                         \
-    perror(msg);                                                               \
-    exit(EXIT_FAILURE);                                                        \
+#define handle_error(msg)                                                                          \
+  do {                                                                                             \
+    perror(msg);                                                                                   \
+    exit(EXIT_FAILURE);                                                                            \
   } while (0)
 
 struct list_node {
@@ -130,7 +172,11 @@ static void *run_client(void *args) {
       memcpy(new_node->data, msg_buf, BUF_SIZE);
 
       struct list_handle *list_handle = cargs->list_handle;
-      // TODO: Safely use add_to_list to add new_node to the list
+      // safely use add_to_list to add new_node to the list
+      // make safe with using mutex
+      pthread_mutex_lock(cargs->list_lock);
+      add_to_list(list_handle, new_node);
+      pthread_mutex_unlock(cargs->list_lock);
     }
   }
 
@@ -165,9 +211,11 @@ static void *run_acceptor(void *args) {
         client_args[num_clients].run = true;
         client_args[num_clients].list_handle = aargs->list_handle;
         client_args[num_clients].list_lock = aargs->list_lock;
-        num_clients++;
 
-        // TODO: Create a new thread to handle the client
+        // create a new thread to handle the client
+        pthread_create(&threads[num_clients], NULL, run_client, &client_args[num_clients]);
+
+        num_clients++;
       }
     }
   }
@@ -176,8 +224,11 @@ static void *run_acceptor(void *args) {
 
   // Shutdown and cleanup
   for (int i = 0; i < num_clients; i++) {
-    // TODO: Set flag to stop the client thread
-    // TODO: Wait for the client thread and close its socket
+    // set flag to stop the client thread
+    client_args[i].run = false;
+
+    // wait for the client thread and close its socket
+    pthread_join(threads[i], NULL);
   }
 
   if (close(sfd) == -1) {
@@ -207,7 +258,18 @@ int main() {
   };
   pthread_create(&acceptor_thread, NULL, run_acceptor, &aargs);
 
-  // TODO: Wait until enough messages are received
+  // wait until enough messages are received
+  while (true) {
+    // lock mutex since accessing shared data
+    pthread_mutex_lock(&list_mutex);
+
+    if (list_handle.count >= MAX_CLIENTS * NUM_MSG_PER_CLIENT) {
+      pthread_mutex_unlock(&list_mutex);
+      break;
+    }
+
+    pthread_mutex_unlock(&list_mutex);
+  }
 
   aargs.run = false;
   pthread_join(acceptor_thread, NULL);

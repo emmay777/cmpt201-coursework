@@ -10,10 +10,10 @@
 #define GRN "\e[0;32m"
 #define CRESET "\e[0m"
 
-#define handle_error(msg)            \
-  do {                               \
-    perror(msg);                     \
-    exit(EXIT_FAILURE);              \
+#define handle_error(msg)                                                                          \
+  do {                                                                                             \
+    perror(msg);                                                                                   \
+    exit(EXIT_FAILURE);                                                                            \
   } while (0)
 
 size_t read_all_bytes(const char *filename, void *buffer, size_t buffer_size) {
@@ -57,13 +57,21 @@ int verify(const char *message_path, const char *sign_path, EVP_PKEY *pubkey);
 
 int main() {
   // File paths
-  const char *message_files[] = {"message1.txt", "message2.txt",
-                                 "message3.txt"};
-  const char *signature_files[] = {"signature1.sig", "signature2.sig",
-                                   "signature3.sig"};
+  const char *message_files[] = {"message1.txt", "message2.txt", "message3.txt"};
+  const char *signature_files[] = {"signature1.sig", "signature2.sig", "signature3.sig"};
 
-  // TODO: Load the public key using PEM_read_PUBKEY
-  EVP_PKEY *pubkey = NULL;
+  // load the public key using PEM_read_PUBKEY
+  FILE *fp = fopen("public_key.pem", "r");
+  if (fp == NULL) {
+    handle_error("fopen");
+  }
+  EVP_PKEY *pubkey = PEM_read_PUBKEY(fp, NULL, NULL, NULL);
+  if (pubkey == NULL) {
+    handle_error("load pubkey");
+  }
+  if (fclose(fp) != 0) {
+    handle_error("fclose");
+  }
 
   // Verify each message
   for (int i = 0; i < 3; i++) {
@@ -100,8 +108,53 @@ int verify(const char *message_path, const char *sign_path, EVP_PKEY *pubkey) {
   unsigned char message[MAX_FILE_SIZE];
   unsigned char signature[MAX_FILE_SIZE];
 
-  // TODO: Check if the message is authentic using the signature.
+  // Check if the message is authentic using the signature.
   // Look at: https://wiki.openssl.org/index.php/EVP_Signing_and_Verifying
 
-  return -1;
+  // based off the example code in the website link on the lab page
+
+  FILE *fp = fopen(message_path, "rb");
+  if (fp == NULL) {
+    // not using provided handle_error since that calls EXIT_FAILURE
+    return -1;
+  }
+
+  size_t message_len = fread(message, 1, sizeof(message), fp);
+  // have to get error value seperately otherwise the condition evaluation doesn't work
+  int error = ferror(fp) || fgetc(fp) != EOF || ferror(fp);
+  if (fclose(fp) != 0 || error) {
+    return -1;
+  }
+
+  fp = fopen(sign_path, "rb");
+  if (fp == NULL) {
+    return -1;
+  }
+
+  size_t sign_len = fread(signature, 1, sizeof(signature), fp);
+  error = ferror(fp) || fgetc(fp) != EOF || ferror(fp);
+  if (fclose(fp) != 0 || error) {
+    return -1;
+  }
+
+  EVP_MD_CTX *mdctx = EVP_MD_CTX_new();
+  if (mdctx == NULL) {
+    return -1;
+  }
+
+  if (1 != EVP_DigestVerifyInit(mdctx, NULL, EVP_sha256(), NULL, pubkey)) {
+    EVP_MD_CTX_free(mdctx);
+    return -1;
+  }
+
+  if (1 != EVP_DigestVerifyUpdate(mdctx, message, message_len)) {
+    EVP_MD_CTX_free(mdctx);
+    return -1;
+  }
+
+  int result = EVP_DigestVerifyFinal(mdctx, signature, sign_len);
+
+  EVP_MD_CTX_free(mdctx);
+
+  return result;
 }
